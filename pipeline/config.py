@@ -28,12 +28,12 @@ class Config:
     ocr_device: str = "cuda"                     # "cuda" または "cpu"
 
     # --- VLM ---
-    model_id: str = "Qwen/Qwen3.5-9B"             # 32GB級のGPUが空いていれば "Qwen/Qwen3.8-27B"
-    max_new_tokens: int = 8192                   # 1ページあたりの最大出力トークン数
+    model_id: str = "Qwen/Qwen3-VL-8B-Instruct"            # ここは固定
+    max_new_tokens: int = 16384                  # 1ページあたりの最大出力トークン数 規定値は8192
     repetition_penalty: float = 1.0              # 同じ行の繰り返しが起きる場合は 1.05 程度にする
     max_image_pixels: int = 1_600_000            # VLMに渡す画像の最大画素数(A4で約145dpi相当)
     attn_implementation: str = "sdpa"            # メモリ効率の良いattention
-    quantization: str | None = "4bit"            # "4bit" / "8bit" / None(量子化なし)
+    quantization: str | None = None            # "4bit" / "8bit" / None(量子化なし)
     gpu_memory_limit_gib: float = 14.0           # 1枚あたりに載せる上限
     gpu_reserve_gib: float = 2.0                 # 推論時の作業領域として各GPUに残す量
     min_gpu_free_gib: float = 6.0                # 空きがこれ未満のGPUは使わない(小容量GPU・使用中GPUを除外)
@@ -62,8 +62,8 @@ class Config:
     experiment_dir: Path = BASE_DIR / "experiments"                 # 学習・評価の記録の保存先
     own_dataset_dir: Path = BASE_DIR.parent / "make_dataset" / "dataset"  # 自作の学習データ(table_structure.jsonl)
     pubtabnet_dir: Path = BASE_DIR / "train_data" / "pubtabnet"     # PubTabNet を取得・変換して置く場所
-    table_structure_prompt: str = "この表の構造を、文字を含まないHTMLで出力してください。"
-    own_test_ratio: float = 0.2                  # 自作データのうち評価に回す割合
+    table_structure_prompt: str = "この表の構造を、HTMLで出力してください。"
+    own_test_ratio: float = 0.1                  # 自作データのうち評価に回す割合
     own_split_group: str = "page"                # 評価用に分ける単位: "page"(同じページの表はまとめる) / "report" / "table"
     pubtabnet_train_shards: int = 1              # PubTabNet の train から取得するファイル数(1ファイル約1.6万件・約400MB)
     pubtabnet_train_samples: int = 2000          # そこから学習に使う件数
@@ -73,24 +73,25 @@ class Config:
     train_run: str | None = None                 # 学習の実行名(省略時は日時・データ・初期値から自動で付ける)
     train_init: str = "base"                     # 重みの初期値: "base"(学習前のモデル) / 学習済みの実行名(続きから学習)
     train_datasets: tuple = ("pubtabnet", "own")
-    eval_datasets: tuple = ("pubtabnet", "own")
-    eval_models: tuple = ()                      # 評価するモデル("base" / 実行名)。空なら base と今回の実行
+    eval_datasets: tuple = ("own",)
+    eval_models: tuple = ()                      # 評価するモデル("base" / 実行名)。空なら今回の実行のみ
+    eval_base: bool = False                      # True のとき base も評価する(--evaluate-base で有効化)
     # LoRA・学習のハイパーパラメータ
     lora_r: int = 16
-    lora_alpha: int = 32
+    lora_alpha: int = 4                          # 過学習を考慮して32->4に変更(2026/12/1)
     lora_dropout: float = 0.05
     lora_target_modules: tuple = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj",
                                   "in_proj_qkv", "in_proj_z", "out_proj")  # 言語モデル側の線形層(画像エンコーダは対象外)
-    train_epochs: int = 1
-    learning_rate: float = 1e-4
-    warmup_ratio: float = 0.03
-    grad_accum_steps: int = 8                    # 1表ずつ処理し、この件数ごとに重みを更新する
+    train_epochs: int = 3                        # 2->3(2026/11/27)
+    learning_rate: float = 5e-5                  # 1e-4->5e-5に学習率を遅くした(2026/11/27)
+    warmup_ratio: float = 0                      # ウォームアップを0.03->0に変更(2026/12/1)
+    grad_accum_steps: int = 4                    # 1表ずつ処理し、この件数ごとに重みを更新する 8->4(2026/11/27)
     max_grad_norm: float = 1.0
     fp16_loss_scale: float = 1.0                 # fp16(Pascal・Volta)での損失の倍率。大きくすると線形注意の層の勾配が溢れる
     train_max_image_pixels: int = 1_000_000      # 学習・評価で表の画像に使う最大画素数
     train_max_length: int = 6144                 # これより長い(画像+正解のトークン数)表は学習に使わない
     train_gpu_reserve_gib: float = 6.0           # 学習時に各GPUに残す作業領域(推論時より多く要る)
-    train_log_steps: int = 10                    # 何回の更新ごとに損失を表示するか
+    train_log_steps: int = 4                     # 何回の更新ごとに損失を表示するか
     eval_max_new_tokens: int = 4096              # 評価での最大出力トークン数(自作データの最長の表で約3600)
 
     # --- 共通 ---

@@ -122,7 +122,10 @@ class TableTrainer(Step):
         client = QwenVlmClient(cfg, gpu_reserve_gib=cfg.train_gpu_reserve_gib)
         base = client.model
         base.config.use_cache = False
-        base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        if hasattr(base, "activation_checkpointing_enable"):
+            base.activation_checkpointing_enable(activation_checkpointing_kwargs={"use_reentrant": False})
+        else:
+            base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         base.enable_input_require_grads()
         if init["type"] == BASE:
             # 言語モデル側の線形層だけにLoRAを付ける(画像エンコーダは学習しない)
@@ -162,6 +165,7 @@ class TableTrainer(Step):
     # --- 学習 ---
     def _train(self, model, processor, encoded, run_dir: Path) -> dict:
         import torch
+        from tqdm import tqdm
         from transformers import get_cosine_schedule_with_warmup
         cfg = self.config
 
@@ -184,6 +188,7 @@ class TableTrainer(Step):
         self.log(f"{len(encoded)}件 × {cfg.train_epochs}エポック / 更新 {total}回(精度: {dtype})")
         start, step, window, skipped = time.time(), 0, [], 0
         last_loss = None
+        pbar = tqdm(total=total, desc="学習", unit="step", dynamic_ncols=True)
         for epoch in range(cfg.train_epochs):
             order = list(range(len(encoded)))
             rng.shuffle(order)
@@ -194,7 +199,7 @@ class TableTrainer(Step):
                 with torch.autocast("cuda", dtype=dtype):
                     loss = _target_loss(model, inputs, target, device)
                 if not torch.isfinite(loss):
-                    self.log(f"  [警告] 損失が数値になりませんでした({sample.dataset}/{sample.id})。この表は飛ばします")
+                    tqdm.write(f"  [警告] 損失が数値になりませんでした({sample.dataset}/{sample.id})。この表は飛ばします")
                     optim.zero_grad(set_to_none=True)
                     continue
                 scaler.scale(loss / cfg.grad_accum_steps).backward()
@@ -206,7 +211,7 @@ class TableTrainer(Step):
                 ok = math.isfinite(grad_norm)
                 if not ok:
                     skipped += 1
-                    self.log(f"  [警告] 勾配が溢れたため、この更新を飛ばしました(累計 {skipped}回)")
+                    tqdm.write(f"  [警告] 勾配が溢れたため、この更新を飛ばしました(累計 {skipped}回)")
                 scaler.step(optim)
                 scaler.update()
                 sched.step()
@@ -220,12 +225,14 @@ class TableTrainer(Step):
                 with open(log_path, "a", encoding="utf-8") as f:
                     f.write(json.dumps(entry) + "\n")
                 window = []
-                if step % cfg.train_log_steps == 0 or step == total:
-                    eta = (time.time() - start) / step * (total - step)
-                    self.log(f"[{step}/{total}] 損失 {last_loss:.4f} / 学習率 {entry['lr']:.2e} / "
-                             f"残り約 {eta / 60:.0f}分")
+                pbar.set_postfix(損失=f"{last_loss:.4f}", lr=f"{entry['lr']:.2e}",
+                                 epoch=f"{entry['epoch']:.2f}")
+                pbar.update(1)
+        pbar.close()
         model.eval()
-        return {"updates": step, "skipped_updates": skipped, "final_loss": last_loss, "elapsed_sec": round(time.time() - start, 1),
+        elapsed = round(time.time() - start, 1)
+        self.log(f"完了: {step}ステップ / 最終損失 {last_loss:.4f} / 所要時間 {elapsed / 60:.1f}分")
+        return {"updates": step, "skipped_updates": skipped, "final_loss": last_loss, "elapsed_sec": elapsed,
                 "n_samples": len(encoded)}
 
 
@@ -267,8 +274,13 @@ def _prompt_inputs(processor, image: Path, prompt: str, max_pixels: int):
     """推論時(QwenVlmClient.generate)と同じ形の入力"""
     content = [{"type": "image", "image": load_image(image, max_pixels)}, {"type": "text", "text": prompt}]
     return processor.apply_chat_template(
-        [{"role": "user", "content": content}], add_generation_prompt=True, tokenize=True,
-        return_dict=True, return_tensors="pt", enable_thinking=False)
+        [{"role": "user", "content": content}],
+        add_generation_prompt=True,
+        tokenize=True,
+        return_dict=True,
+        return_tensors="pt",
+        processor_kwargs={"enable_thinking": False},
+    )
 
 
 def _target_loss(model, inputs, target: list[int], device, chunk: int = 512):
@@ -296,11 +308,13 @@ def _target_loss(model, inputs, target: list[int], device, chunk: int = 512):
     h = hidden[n_prompt - 1: n_prompt - 1 + len(target)]  # 位置 t の隠れ状態が t+1 のトークンを予測する
     labels = tgt[0]
 
+    lm_device = lm_head.weight.device
+
     def part(h_part, y_part):
-        logits = lm_head(h_part.to(lm_head.weight.dtype)).float()
+        logits = lm_head(h_part.to(device=lm_device, dtype=lm_head.weight.dtype)).float()
         return F.cross_entropy(logits, y_part.to(logits.device), reduction="sum")
 
-    total = h.new_zeros((), dtype=torch.float32)
+    total = torch.zeros((), dtype=torch.float32, device=lm_device)
     for i in range(0, len(target), chunk):
         total = total + checkpoint(part, h[i:i + chunk], labels[i:i + chunk], use_reentrant=False)
     return total / len(target)

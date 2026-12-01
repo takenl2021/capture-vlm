@@ -53,17 +53,19 @@ def parse_args():
     train.add_argument("--train-data", nargs="+", choices=list(DATASETS), help="学習に使うデータ")
     train.add_argument("--eval-data", nargs="+", choices=list(DATASETS), help="評価に使うデータ")
     train.add_argument("--models", nargs="+", metavar="BASE|RUN",
-                       help="評価するモデル(省略時は base と今回の実行)")
+                       help="評価するモデル(省略時は今回の実行のみ)")
+    train.add_argument("--evaluate-base", action="store_true",
+                       help="base(学習前のモデル)も評価に含める(省略時はスキップ)")
     parser.add_argument("--clean", action="store_true",
                         help="images/ ocr_json/ chunks/ output_md/ の生成物を確認のうえ削除して終了する(pdf/ は削除しない)")
     args = parser.parse_args()
     if args.clean and (args.only or args.overwrite):
         parser.error("--clean は --only・--overwrite と同時に指定できません")
-    train_opts = [args.run, args.init, args.train_data, args.eval_data, args.models]
+    train_opts = [args.run, args.init, args.train_data, args.eval_data, args.models, args.evaluate_base]
     if args.mode == "train" and (args.pdf or args.clean):
         parser.error("train モードでは --pdf・--clean は使えません")
     if args.mode != "train" and any(train_opts):
-        parser.error("--run・--init・--train-data・--eval-data・--models は --mode train のときだけ使えます")
+        parser.error("--run・--init・--train-data・--eval-data・--models・--evaluate-base は --mode train のときだけ使えます")
     return args
 
 
@@ -76,6 +78,8 @@ def main():
                        ("eval_datasets", args.eval_data), ("eval_models", args.models)):
         if value:
             config.__setattr__(key, tuple(value) if isinstance(value, list) else value)
+    if args.evaluate_base:
+        config.eval_base = True
     try:
         if args.clean:
             targets = TargetDocuments(config, args.pdf)

@@ -38,7 +38,10 @@ class TableEvaluator(Step):
     def run(self) -> None:
         cfg = self.config
         exp = Experiments(cfg)
-        models = list(cfg.eval_models) or [BASE] + ([cfg.train_run] if cfg.train_run else [])
+        if cfg.eval_models:
+            models = list(cfg.eval_models)
+        else:
+            models = [BASE] + ([cfg.train_run] if cfg.train_run else [])
         models = list(dict.fromkeys(models))
         bases = {exp.describe_model(m)["base_model"] for m in models}
         if len(bases) > 1:
@@ -86,25 +89,48 @@ class TableEvaluator(Step):
                 "n": len(samples), "eval_set_sha256": eval_sha, "settings": settings, "settings_sha256": settings_sha,
                 "base_revision": model_revision(cfg.model_id), "environment": environment(), "git": git_info()}
         write_json(out / "eval.json", meta)
-        self.log(f"{model} × {dataset}: {len(samples)}件" + (f"(評価済み {len(done)}件から続ける)" if done else ""))
 
-        for i, s in enumerate(samples, 1):
-            if s.id in done:
-                continue
-            t0 = time.time()
-            res = client.generate(s.image, cfg.table_structure_prompt, max_pixels=cfg.train_max_image_pixels,
-                                  max_new_tokens=cfg.eval_max_new_tokens, quiet=True)
-            pred = to_structure_html(res.text)
-            score = teds_struct(pred, s.target)
-            r = {"id": s.id, "teds_struct": score, "exact": pred == s.target,
-                 "shape_ok": pred is not None and table_shape(pred) == table_shape(s.target),
-                 "parse_ok": pred is not None, "complex": has_span(s.target),
-                 "truncated": res.truncated, "num_tokens": res.num_tokens, "sec": round(time.time() - t0, 2),
-                 "prediction": pred, "target": s.target, "raw": res.text}
-            with open(pred_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
-            done[s.id] = r
-            self.log(f"  [{i}/{len(samples)}] {s.id}: TEDS-S {score:.3f}" + (" (打ち切り)" if res.truncated else ""))
+        batch_size = client.eval_batch_size(cfg.eval_max_new_tokens, cfg.train_max_image_pixels)
+        self.log(f"{model} × {dataset}: {len(samples)}件" + (f"(評価済み {len(done)}件から続ける)" if done else "") +
+                 f" / バッチサイズ: {batch_size}")
+
+        pending = [s for s in samples if s.id not in done]
+        completed = len(done)
+        total = len(samples)
+
+        while pending:
+            batch = pending[:batch_size]
+            try:
+                t0 = time.time()
+                results = client.generate_batch(
+                    [s.image for s in batch], cfg.table_structure_prompt,
+                    max_pixels=cfg.train_max_image_pixels,
+                    max_new_tokens=cfg.eval_max_new_tokens, quiet=True,
+                )
+                sec_each = round((time.time() - t0) / len(batch), 2)
+                with open(pred_path, "a", encoding="utf-8") as f:
+                    for s, res in zip(batch, results):
+                        pred = to_structure_html(res.text)
+                        score = teds_struct(pred, s.target)
+                        r = {"id": s.id, "teds_struct": score, "exact": pred == s.target,
+                             "shape_ok": pred is not None and table_shape(pred) == table_shape(s.target),
+                             "parse_ok": pred is not None, "complex": has_span(s.target),
+                             "truncated": res.truncated, "num_tokens": res.num_tokens, "sec": sec_each,
+                             "prediction": pred, "target": s.target, "raw": res.text}
+                        f.write(json.dumps(r, ensure_ascii=False) + "\n")
+                        done[s.id] = r
+                        completed += 1
+                        self.log(f"  [{completed}/{total}] {s.id}: TEDS-S {score:.3f}" +
+                                 (" (打ち切り)" if res.truncated else ""))
+                pending = pending[len(batch):]
+            except RuntimeError as e:
+                if "out of memory" not in str(e).lower():
+                    raise
+                client._torch.cuda.empty_cache()
+                if batch_size == 1:
+                    raise
+                batch_size = max(1, batch_size // 2)
+                self.log(f"  OOM: バッチサイズを {batch_size} に縮小します")
 
         rows = [done[s.id] for s in samples]
         metrics = _metrics(rows)

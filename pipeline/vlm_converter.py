@@ -38,8 +38,12 @@ class QwenVlmClient:
         if not torch.cuda.is_available():
             raise RuntimeError("CUDAが使えません。torchのインストールを確認してください")
 
+        from .gpu_wait import wait_for_gpu
+        wait_for_gpu(config.min_gpu_free_gib)
+
         print(f"  モデルを読み込み中: {config.model_id} (量子化: {config.quantization or 'なし'})")
         self.processor = AutoProcessor.from_pretrained(config.model_id)
+        self.processor.tokenizer.padding_side = "left"
         self.model = AutoVLM.from_pretrained(
             config.model_id,
             dtype=self._compute_dtype(),
@@ -148,7 +152,7 @@ class QwenVlmClient:
         inputs = self.processor.apply_chat_template(
             [{"role": "user", "content": content}], add_generation_prompt=True, tokenize=True,
             return_dict=True, return_tensors="pt",
-            enable_thinking=False,  # 思考過程を出力させない
+            processor_kwargs={"enable_thinking": False},
         ).to(self.model.device)
         input_len = inputs["input_ids"].shape[-1]
         max_new = self._allowed_new_tokens(input_len, max_new_tokens or self.max_new_tokens)
@@ -171,6 +175,71 @@ class QwenVlmClient:
                 num_tokens=n,
                 truncated=(n >= max_new and not ended),
             )
+        finally:
+            if self._torch.cuda.is_available():
+                self._torch.cuda.empty_cache()
+
+    def eval_batch_size(self, max_new_tokens: int, max_pixels: int | None = None) -> int:
+        """評価開始前に空きVRAMからバッチサイズの推定上限を計算し、-1して返す"""
+        n_gpus = self._torch.cuda.device_count()
+        # KVキャッシュは device_map="auto" でレイヤーごとに各GPUに分散するため、
+        # ボトルネックGPUの空きメモリ × GPU数 を実効メモリとする
+        free_bytes = min(
+            self._torch.cuda.mem_get_info(i)[0] for i in range(n_gpus)
+        ) * n_gpus
+        cfg = self.model.config
+        text_cfg = getattr(cfg, "text_config", cfg)
+        num_layers = getattr(text_cfg, "num_hidden_layers", 28)
+        num_kv_heads = getattr(text_cfg, "num_key_value_heads", 8)
+        head_dim = getattr(text_cfg, "head_dim", None) or (
+            getattr(text_cfg, "hidden_size", 4096) // getattr(text_cfg, "num_attention_heads", 32)
+        )
+        # 入力トークン数の推定: 画像を 28×28 パッチに分割した数 + プロンプト分
+        input_tokens = ((max_pixels // (28 * 28)) + 200) if max_pixels else 1500
+        # KVキャッシュ(K+V, fp16=2バイト)の最大使用量。アクティベーション分を含め0.5を安全係数とする
+        kv_per_sample = num_layers * num_kv_heads * head_dim * 2 * 2 * (input_tokens + max_new_tokens)
+        estimated = max(1, int(free_bytes * 0.5 / kv_per_sample))
+        return max(1, estimated - 1)
+
+    def generate_batch(self, image_paths: list[Path], prompt: str,
+                       max_pixels: int | None = None,
+                       max_new_tokens: int | None = None,
+                       quiet: bool = False) -> list[GenerationResult]:
+        """複数のサンプルをまとめてバッチ推論する"""
+        loaded = [self._load_image(p, max_pixels) for p in image_paths]
+        conversations = [
+            [{"role": "user", "content": [{"type": "image", "image": img}, {"type": "text", "text": prompt}]}]
+            for img in loaded
+        ]
+        inputs = self.processor.apply_chat_template(
+            conversations,
+            add_generation_prompt=True, tokenize=True,
+            return_dict=True, return_tensors="pt",
+            processor_kwargs={"enable_thinking": False, "padding": True},
+        ).to(self.model.device)
+        input_len = inputs["input_ids"].shape[-1]
+        max_new = self._allowed_new_tokens(input_len, max_new_tokens or self.max_new_tokens)
+        if not quiet:
+            sizes = ", ".join(f"{img.size[0]}x{img.size[1]}" for img in loaded)
+            print(f"    バッチ {len(loaded)}件 ({sizes}px) / 入力 {input_len} トークン")
+        try:
+            with self._torch.inference_mode(), self._adapter_context():
+                ids = self.model.generate(
+                    **inputs, max_new_tokens=max_new, do_sample=False,
+                    repetition_penalty=self.repetition_penalty,
+                )
+            eos_ids = self._eos_ids()
+            results = []
+            for seq in ids:
+                new_tokens = seq[input_len:]
+                n = len(new_tokens)
+                ended = n > 0 and new_tokens[-1].item() in eos_ids
+                results.append(GenerationResult(
+                    text=self.processor.decode(new_tokens, skip_special_tokens=True),
+                    num_tokens=n,
+                    truncated=(n >= max_new and not ended),
+                ))
+            return results
         finally:
             if self._torch.cuda.is_available():
                 self._torch.cuda.empty_cache()
