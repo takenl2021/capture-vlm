@@ -8,6 +8,7 @@ from .pdf_converter import PdfToImageConverter
 from .section.merger import SectionMerger
 from .section.planner import SectionPlanner
 from .section.vlm import SectionVlmConverter
+from .table_crop import TableCropper, TableHtmlConverter
 from .target import TargetDocuments
 from .train.evaluator import ResultReporter, TableEvaluator, TrainDataPreparer
 from .train.trainer import TableTrainer
@@ -34,6 +35,13 @@ MODES: dict[str, dict[str, type[Step]]] = {
         "train": TableTrainer,
         "eval": TableEvaluator,
         "report": ResultReporter,
+    },
+    # OCRが表と判定した領域を切り出し、VLMでHTMLにして学習データ用に保存する
+    "generate_train_data": {
+        "pdf": PdfToImageConverter,
+        "ocr": NdlOcrRunner,
+        "crop": TableCropper,
+        "vlm": TableHtmlConverter,
     },
 }
 ALL_STEP_NAMES = list(dict.fromkeys(name for steps in MODES.values() for name in steps))

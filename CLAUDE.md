@@ -33,6 +33,8 @@ python main.py --mode page --pdf NAME                                   # per-pa
 - `section` mode (default): `pdf → ocr → plan → vlm → merge`, operating per *report* (book). Code lives in `pipeline/section/`.
 - `page` mode: `pdf → ocr → vlm → merge`, one page per VLM call (`vlm_converter.py`, `markdown_merger.py`, `prompt.py`).
 
+- `generate_train_data` mode: `pdf → ocr → crop → vlm`. `table_crop.py` crops OCR blocks of type 表組 from the page images into `train_data/tables/` (`Config.table_crop_dir`) as `{page_stem}_tNN.png`, with a sidecar JSON keeping the source page, OCR bbox/confidence and crop box; its `vlm` step then makes `{page_stem}_tNN.html` per table by reusing section mode's `build_table_prompt` / `build_table_html`.
+
 - `train` mode: `data → train → eval → report`, no PDFs. QLoRA-trains the VLM for table *structure* recognition (image → text-free HTML) on PubTabNet and the own dataset (`../make_dataset/dataset`), and compares base vs. trained runs with TEDS-Struct. Code lives in `pipeline/train/`. Every run/eval records init weights, dataset IDs + content hashes, settings and env under `experiments/`; keep that provenance intact when refactoring. Both ground truth and predictions go through `structure.to_structure_html()` before scoring. `test/train_smoke.py` is a quick end-to-end check.
 
 **All settings** are in the `Config` dataclass in `pipeline/config.py` (no CLI flags beyond those in `main.py`).

@@ -15,6 +15,9 @@
   python main.py --mode train --train-data pubtabnet --run ptn          # PubTabNetで学習し、学習前(base)と比べる
   python main.py --mode train --train-data own --init ptn --run ptn_own # 学習済みの ptn から続けて自作データで学習
   python main.py --mode train --only eval report --models base ptn ptn_own  # 評価と比較表だけ
+
+  # OCRが表と判定した領域を切り出して train_data/tables/ に保存する(generate_train_data モード: pdf → ocr → crop)
+  python main.py --mode generate_train_data --pdf "eriseki_005*"
 """
 
 import argparse
@@ -44,7 +47,8 @@ def parse_args():
     parser.add_argument("--pdf", nargs="+", metavar="NAME",
                         help="処理するPDF(ファイル名・拡張子なし・ワイルドカード・パス)。省略時は pdf/ 内のすべて")
     parser.add_argument("--mode", choices=list(MODES),
-                        help="section: 節ごとにまとめて処理 / page: 1ページずつ処理(省略時は config.py の mode)")
+                        help="section: 節ごとにまとめて処理 / page: 1ページずつ処理 / train: 表の構造認識の学習と評価"
+                             " / generate_train_data: OCRが表と判定した領域を切り出す(省略時は config.py の mode)")
     parser.add_argument("--overwrite", action="store_true", help="出力済みのファイルも作り直す")
     parser.add_argument("--ocr-device", choices=["cuda", "cpu"], default="cuda", help="OCRに使うデバイス")
     train = parser.add_argument_group("train モード(表の構造認識の学習と評価)")

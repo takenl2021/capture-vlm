@@ -10,7 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent  # capture_vlm/
 @dataclass
 class Config:
     # --- 処理方式 ---
-    mode: str = "section"                        # "section"(節ごと) / "page"(1ページずつ)。--mode で上書き可
+    mode: str = "section"                        # "section"(節ごと) / "page"(1ページずつ) / "train" / "generate_train_data"。--mode で上書き可
 
     # --- ディレクトリ ---
     pdf_dir: Path = BASE_DIR / "pdf"
@@ -57,6 +57,10 @@ class Config:
     )
 
     lora_adapter: Path | None = None             # 学習したLoRAを推論に使う場合: experiments/runs/{実行名}/adapter
+
+    # --- 表の切り出し(generate_train_data モード) ---
+    table_crop_dir: Path = BASE_DIR / "train_data" / "tables"   # OCRが表と判定した領域の画像の保存先
+    table_crop_pad: int = 4                      # 切り出すときに表の周りに足す余白(ページ画像の画素数)
 
     # --- 学習(train モード: 表の構造認識) ---
     experiment_dir: Path = BASE_DIR / "experiments"                 # 学習・評価の記録の保存先

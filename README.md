@@ -71,6 +71,7 @@ capture_vlm/
 │       ├── prompts.py          #   section モードの指示文
 │       ├── vlm.py              # [vlm]
 │       └── merger.py           # [merge]
+│   ├── table_crop.py           # [crop] [vlm] generate_train_data モード(表の領域の切り出しとHTML化)
 │   └── train/                  # train モード(表の構造認識の学習と評価)
 │       ├── structure.py        #   構造HTMLの正規化と TEDS-Struct
 │       ├── data.py             #   自作データ・PubTabNet の読み込みと分割
@@ -195,8 +196,8 @@ CUDA_VISIBLE_DEVICES=1 python main.py --pdf "eriseki_005*" --only vlm merge
 | オプション | 説明 |
 |---|---|
 | `--pdf NAME ...` | 処理するPDFを指定します。省略すると `pdf/` 内のすべてが対象です。section モードでは、1冊の一部を指定すると残りのPDFも自動で対象になります。 |
-| `--only STEP ...` | 指定した段階だけ実行します。section: `pdf` `ocr` `plan` `vlm` `merge` / page: `pdf` `ocr` `vlm` `merge` |
-| `--mode {section,page}` | 処理方式です(省略時は `config.py` の `mode`)。 |
+| `--only STEP ...` | 指定した段階だけ実行します。section: `pdf` `ocr` `plan` `vlm` `merge` / page: `pdf` `ocr` `vlm` `merge` / generate_train_data: `pdf` `ocr` `crop` `vlm` |
+| `--mode {section,page,train,generate_train_data}` | 処理方式です(省略時は `config.py` の `mode`)。 |
 | `--overwrite` | 出力済みのものも作り直します。 |
 | `--ocr-device {cuda,cpu}` | OCRに使うデバイスです(初期値は `cuda`)。 |
 | `--clean` | `images/` `ocr_json/` `chunks/` `output_md/` の生成物を、一覧を表示して確認したうえで削除します(`pdf/` は削除しません)。`--pdf` と組み合わせると、そのPDFを含む報告書の分だけを削除します。パイプラインは実行しません。 |
@@ -356,6 +357,33 @@ OCRが検出した表(NDLOCR-Liteの「表組」の領域)にも、図と同じ�
 | `output_md/{報告書名}/{報告書名}.md` | 1冊分のMarkdown。各チャンクの先頭に `<!-- chunk: 0003 \| pages: 5-6 \| 第1節 … -->` の印が入る |
 
 座標や確信度は、後の学習などに使えるよう、OCRの結果からチャンクのJSONまで削らずに保存しています。VLMには、トークン数を抑えるため文字列と種別だけを渡します。
+
+## 表の画像の切り出しとHTML化(generate_train_data モード)
+
+NDLOCR-Liteがレイアウト解析で「表組」と判定した領域だけを、ページ画像から切り出して保存し、VLMでHTMLにします。学習データ(表構造のアノテーション)を作るための素材集めに使います。
+
+```
+pdf → ocr → crop → vlm
+```
+
+```bash
+CUDA_VISIBLE_DEVICES=1 python main.py --mode generate_train_data --pdf "eriseki_005*"
+python main.py --mode generate_train_data --only pdf ocr crop  # 切り出しまで(GPUのVLMは使わない)
+CUDA_VISIBLE_DEVICES=1 python main.py --mode generate_train_data --only vlm  # 切り出した表をHTMLにする
+```
+
+`train_data/tables/`(`config.py` の `table_crop_dir`)に次のファイルを保存します。
+
+| ファイル | 内容 |
+|---|---|
+| `{PDF名}_p0001_t01.png` | 切り出した表の画像。`pdf` で作ったページ画像(`render_dpi`)から、周りに `table_crop_pad` 画素の余白を付けて切り出す。同じページの表は上から順に `t01`, `t02`, … |
+| `{PDF名}_p0001_t01.json` | 元のPDF名・ページ番号・ページ画像名、OCRの座標での表の位置(`boundingBox`)と確信度、ページ画像上の切り出し範囲(`crop_box`)、OCRとページ画像の大きさ |
+| `{PDF名}_p0001_t01.html` | `vlm` で作った表のHTML。section モードの表(「表の番号とHTML」)と同じ方法・同じ形式で、切り出した画像と表の中のOCRの行をVLMに入れて作る。キャプションはOCRの結果から表の上下の行を探して付ける。表として読めなかった場合は `data-status="parse_error"` とし、出力をそのまま `<pre class="raw">` に残す |
+
+- 保存済みの画像・HTMLはスキップします。作り直す場合は `--overwrite` を付けます(`--only vlm --overwrite` ならHTMLだけ作り直します)。
+- VLMの出力はOCRと同じく誤りを含むため、学習の正解に使う前に確認・修正してください。
+- NDLOCR-Liteが表として検出しなかった表は切り出されません。逆に、表でない領域が表と判定されて混ざることもあるので、使う前に確認してください。
+- 番号はページの中での順番なので、`ocr` をやり直して検出結果が変わると、同じ名前でも別の領域になることがあります。その場合は `--overwrite` で作り直してください。
 
 ## 表の構造認識の学習(train モード)
 
